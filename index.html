@@ -11,7 +11,7 @@
 </main><script>
 (()=>{
 const by=id=>document.getElementById(id),msg=by('msg'),bar=by('bar'),form=by('form'),retry=by('retry'),secret=by('secret');
-const base=new URL('./',location.href),rev='9ed63c4975',decode=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const base=new URL('./',location.href),rev='9ca1f083d993',decode=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 let manual=false,attempting=false;
 async function unzip(data){
  if(typeof DecompressionStream!=='undefined'){
@@ -29,7 +29,7 @@ async function download(file,progress,again){
  touch()
  const res=await fetch(target,{signal:ctrl.signal,credentials:'same-origin',referrerPolicy:'no-referrer'})
  if(!res.ok)throw Error('offline')
- const total=Number(res.headers.get('content-length'))||(file==='letter.bin'?567635:0)
+ const total=Number(res.headers.get('content-length'))||(file==='card.bin'?648558:0)
  if(!res.body||!res.body.getReader)return new Uint8Array(await res.arrayBuffer())
  const reader=res.body.getReader(),pieces=[];let count=0
  for(;;){let r=await reader.read();if(r.done)break;touch();count+=r.value.byteLength;pieces.push(r.value);if(progress&&total)progress(Math.min(99,Math.floor(count*100/total)))}
@@ -44,15 +44,55 @@ async function open(pass){
  const material=await crypto.subtle.importKey('raw',new TextEncoder().encode(pass),'PBKDF2',false,['deriveKey'])
  const key=await crypto.subtle.deriveKey({name:'PBKDF2',salt:decode('ntY8SXUyVftIdzy53OcAFexGbWJhnls6'),iterations:310000,hash:'SHA-256'},material,{name:'AES-GCM',length:256},false,['decrypt'])
  function unseal(buf){return crypto.subtle.decrypt({name:'AES-GCM',iv:buf.subarray(0,12)},key,buf.subarray(12))}
- phase=1;await unseal(decode('ChzkQK1fojOSOIisnen7i5YUKbBq8r6ljcjRRVR48Q38XQ=='));phase=2
+ phase=1;await unseal(decode('UqQt0hwtSzLlEEgVtZp+zitrNh/Witbx9ou11CQfQ1KSdQ=='));phase=2
  async function resource(name,compressed,onprogress){
  for(let n=0;n<2;n++){
  try{let raw=await unseal(await download(name,onprogress,!!n||manual));return compressed?await unzip(raw):raw}
- catch(err){if(n)throw err;if(name==='letter.bin')msg.textContent='连接有点慢，正在重试…'}
+ catch(err){if(n)throw err;if(name==='card.bin')msg.textContent='连接有点慢，正在重试…'}
  }}
- const content=await resource('letter.bin',true,p=>{bar.value=p;msg.textContent='正在点亮圣诞树 · '+p+'%'})
+ const content=await resource('card.bin',true,p=>{bar.value=p;msg.textContent='正在点亮圣诞树 · '+p+'%'})
  const html=new TextDecoder().decode(content);secret.value='';bar.value=100;msg.textContent='圣诞礼物已送达'
- document.open();window.seasonFetch=resource;document.write(html);document.close()
+ document.open();// Read encrypted records as they arrive. Resume only on complete, authenticated boundaries.
+window.readMusic=async function(lengths,from,onpart){
+ const url=new URL('melody.bin?v='+rev,base);
+ const controller=new AbortController();
+ let timer,reader,cache,usingCache=false;
+ const offset=lengths.slice(0,from).reduce((s,n)=>s+n+28,0);
+ const total=lengths.reduce((s,n)=>s+n+28,0);
+ const arm=()=>{clearTimeout(timer);timer=setTimeout(()=>controller.abort(),12000)};
+ try{
+ let response;
+ try{cache=await caches.open('winter-audio-v1');response=await cache.match(url.href);usingCache=!!response}catch{}
+ arm();
+ if(!response)response=await fetch(url,{signal:controller.signal,headers:offset?{Range:'bytes='+offset+'-'}:{},referrerPolicy:'no-referrer'});
+ if(!response.ok)throw Error('Music unavailable');
+ let pos=response.status===206?offset:0;
+ let ix=pos?from:0;
+ const wire=new Uint8Array(total);
+ async function append(chunk){
+   wire.set(chunk,pos);pos+=chunk.length;
+   while(ix<lengths.length&&pos>=boundary+lengths[ix]+28){
+    const end=boundary+lengths[ix]+28;
+    if(ix>=from){
+     const part=await crypto.subtle.decrypt({name:'AES-GCM',iv:wire.subarray(boundary,boundary+12),additionalData:new TextEncoder().encode(rev+':'+ix)},key,wire.subarray(boundary+12,end));
+     onpart(new Uint8Array(part))
+    }
+    boundary=end;ix++;
+   }
+ }
+ let boundary=pos;
+ if(response.body&&response.body.getReader){
+  reader=response.body.getReader();
+  while(true){const part=await reader.read();if(part.done)break;arm();await append(part.value)}
+ }else await append(new Uint8Array(await response.arrayBuffer()))
+ if(pos!==total||ix!==lengths.length)throw Error('Incomplete track')
+ clearTimeout(timer)
+ if(cache&&!usingCache&&response.status===200)cache.put(url.href,new Response(wire)).catch(()=>{})
+ }catch(e){if(usingCache&&cache)await cache.delete(url.href).catch(()=>{});controller.abort();throw e}
+ finally{clearTimeout(timer);if(reader)reader.releaseLock()}
+}
+
+window.seasonFetch=resource;document.write(html);document.close()
  }catch(e){
  attempting=false;manual=true;bar.hidden=true;
  if(phase===1){form.hidden=false;msg.textContent='口令不正确，请检查大小写后重试。';secret.focus()}
